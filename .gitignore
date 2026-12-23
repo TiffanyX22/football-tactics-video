@@ -1,0 +1,27 @@
+# Local clips, edits and generated frames
+work/
+demo/
+*.mp4
+*.mov
+*.m4v
+*.mkv
+*.webm
+*.gif
+*.wav
+*.mp3
+*.m4a
+*.jpg
+*.jpeg
+*.png
+*.webp
+!docs/preview.webp
+project.json
+
+# Local Python environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+.DS_Store
