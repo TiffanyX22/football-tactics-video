@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Render a local football analysis edit with time remapping, chapters and sound."""
 import argparse
-import copy
+import errno
+import shutil
 import math
 import os
 import subprocess as sp
@@ -10,23 +11,16 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from PIL import Image, ImageFont
+import numpy as np
+from PIL import Image
 
-from overlay import draw_frame
+from cards import card_scenes, draw_card
+from field import Field
+from fonts import font_file
+from narration import mix
+
+from overlay import draw_frame, footer_height, needs_two_lines
 from project import load, require
-
-
-def font_file(explicit):
-    if explicit:
-        ImageFont.truetype(str(explicit), 24)
-        return str(explicit)
-    for p in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-              "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-              "/System/Library/Fonts/PingFang.ttc", "C:/Windows/Fonts/msyhbd.ttc",
-              "C:/Windows/Fonts/msyh.ttc"):
-        if Path(p).is_file():
-            return p
-    raise ValueError("No Chinese font found. Supply --font PATH to a CJK .ttc, .otf or .ttf file.")
 
 
 def source_at(line, at):
@@ -42,23 +36,8 @@ def layout(scene, width, height):
     scale = min(width / w, height / h)
     sw, sh = min(width, max(2, round(w * scale))), min(height, max(2, round(h * scale)))
     x, y = (width - sw) // 2, (height - sh) // 2
-    sx, sy = sw / width, sh / height
-
-    def point(px, py):
-        return [x / width + sx * px, y / height + sy * py] if px is not None else [None, None]
-
-    s = copy.deepcopy(scene)
-    for tr in s.get("tracks", {}).values():
-        tr["points"] = [[t, *point(a, b)] for t, a, b in tr["points"]]
-        if "offset" in tr:
-            dx, dy = tr["offset"]
-            tr["offset"] = [dx * sx, dy * sy]
-    for a in s.get("arrows", []):
-        a["bend"] = a.get("bend", 0) * sy
-        for key in ("from", "to"):
-            if isinstance(a[key], list):
-                a[key] = point(*a[key])
-    return s, f"scale={sw}:{sh}:flags=lanczos,setsar=1,format=rgb24,pad={width}:{height}:{x}:{y}:color=0x071522"
+    fit = np.array([[sw/width, 0, x/width], [0, sh/height, y/height], [0, 0, 1]])
+    return Field(scene, fit), f"scale={sw}:{sh}:flags=lanczos,setsar=1,format=rgb24,pad={width}:{height}:{x}:{y}:color=0x071522"
 
 
 def frames(scene, width, height, fps):
@@ -92,7 +71,9 @@ def frames(scene, width, height, fps):
                 require(len(raw) == size, "Incomplete decoded video frame")
                 last = raw
                 index += 1
-            yield Image.frombytes("RGB", (width, height), last), adjusted, at, source
+            raw_image = Image.frombytes("RGB", (width, height), last)
+            image, annotations = adjusted.frame(raw_image, at, source)
+            yield image, annotations, at, source
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -117,12 +98,45 @@ def metadata(data, path):
     return sorted(events)
 
 
-def render(data, out, font, work):
-    fps, width = data["fps"], data["width"]
+def finish(source, target):
+    """Publish without clobbering another render, including on exFAT."""
+    try:
+        os.link(source, target)
+        return
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.EXDEV,
+                             errno.ENOSYS, errno.EINVAL) and getattr(exc, "winerror", None) not in (1, 50):
+            raise
+    with source.open("rb") as src:
+        dst = target.open("xb")
+        try:
+            with dst:
+                shutil.copyfileobj(src, dst, length=1024*1024)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
+def sequence(data, font):
+    """Plan the entire edit, including card and voice durations, before encoding."""
+    width = data["width"]
     sw, sh = data["scenes"][0]["_info"][:2]
     height = max(2, 2 * round(width * sh / sw / 2))
     require(height <= 4320, "Output too tall. Reduce width or crop the first clip.")
-    full_height = height + 2 * round(width / 30)
+    two = any(needs_two_lines(s, width, font) for s in data["scenes"])
+    for s in data["scenes"]:
+        s["_two_lines"] = two
+    full = width*16//9 if data.get("format") == "portrait" else height + footer_height(width, two)
+    intro, ratings = card_scenes(data)
+    scenes = [s for s in [intro, *data["scenes"], ratings] if s is not None]
+    return dict(data, scenes=scenes, _height=height, _full_height=full)
+
+
+def render(data, out, font, work):
+    fps, width = data["fps"], data["width"]
+    height, full_height = data["_height"], data["_full_height"]
     count = sum(s["_frames"] for s in data["scenes"])
     duration = count / fps
     events = metadata(data, work / "chapters.txt")
@@ -131,6 +145,8 @@ def render(data, out, font, work):
         from score import synthesize
         audio = work / "score.wav"
         synthesize(audio, duration, events)
+    if any(s.get("narration") for s in data["scenes"]):
+        audio = mix(data, None if audio == "silent" else audio, work)
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{width}x{full_height}", "-r", str(fps), "-i", "pipe:0",
            "-f", "ffmetadata", "-i", str(work / "chapters.txt")]
@@ -146,10 +162,20 @@ def render(data, out, font, work):
     step = 0
     with sp.Popen(cmd, stdin=sp.PIPE) as encoder:
         for idx, scene in enumerate(data["scenes"], 1):
+            if "_card" in scene:
+                for i in range(scene["_frames"]):
+                    card = draw_card(scene, width, full_height, font, i/fps)
+                    encoder.stdin.write(card.tobytes())
+                    step += 1
+                continue
             print(f"[{idx}/{len(data['scenes'])}] {scene['_input'].name}", flush=True)
             with closing(frames(scene, width, height, fps)) as stream:
                 for image, adjusted, at, source in stream:
                     frame = draw_frame(image, adjusted, at, source, (step + 1) / count, font)
+                    if data.get("format") == "portrait":
+                        from portrait import portrait
+                        frame = portrait(frame, adjusted, at, (step+1)/count,
+                                         data.get("title", ""), full_height, font)
                     require(frame.size == (width, full_height) and frame.mode == "RGB", "Overlay shape changed")
                     encoder.stdin.write(frame.tobytes())
                     step += 1
@@ -157,7 +183,7 @@ def render(data, out, font, work):
         require(encoder.wait() == 0, "H.264 encoding failed")
     require(step == count, "Incorrect output length")
     require(not out.exists(), "Destination already exists")
-    os.link(work / "output.mp4", out)
+    finish(work / "output.mp4", out)
     print(f"{out.name} · {width}×{full_height} · {duration:.2f}s · {step} frames")
 
 
@@ -173,8 +199,9 @@ def main():
     try:
         data = load(args.project.resolve())
         font = font_file(args.font)
+        data = sequence(data, font)
         if args.check:
-            print(f"OK · {len(data['scenes'])} scenes · {sum(s['_frames'] for s in data['scenes']) / data['fps']:.2f}s")
+            print(f"OK · {len(data['scenes'])} chapters · {sum(s['_frames'] for s in data['scenes']) / data['fps']:.2f}s")
             return
         out = args.output.absolute()
         require(out.suffix.lower() == ".mp4" and not os.path.lexists(out), "Choose a new .mp4 file")

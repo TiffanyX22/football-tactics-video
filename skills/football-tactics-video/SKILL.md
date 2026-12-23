@@ -1,31 +1,39 @@
 ---
 name: football-tactics-video
-description: "Turn real football or soccer highlights into a Chinese tactical analysis MP4 with player spotlights, ball trails, run/pass/shot arrows, freeze frames and slow motion. Use for 足球战术讲解、比赛录像标注、进球复盘、传控跑位分析、定位球分析 or requests to apply the same tactical overlay template to another match."
+description: "Turn football or soccer highlights into tactical analysis videos with stabilized pitch annotations, measured distances, narration cues and player ratings. Use for 足球战术讲解、原片跑位标注、进球复盘、定位球、球员评分、传球距离、镜头跟随 or 小红书竖版足球视频."
 ---
 
 # 足球战术视频
 
-在原片上讲清楚一次进攻为什么奏效。默认保留可见的真人、球场、比分和转播标识。只在用户要求演示时使用训练示例。
+用比赛原画讲清楚一次进攻为什么奏效。保留真人、球场和转播标识。只有用户明确要看演示时才用训练示例。
 
-## 选择镜头
+## 阅读比赛
 
-1. 优先读用户提供的本地录像。只有场次或链接时，核准日期、赛事、两队、比分与进球顺序，查找可用且获准处理的集锦。不要绕过登录或播放限制。只拿到文字、缩略图或无法解码的链接时，请用户上传视频或录屏。
-2. 观看进球前的推进、传球接应、无球牵制和终结。先记录能在画面确认的事实，再提出战术解释。能核实才写姓名、号码和比赛分钟，否则用“前锋”“近侧中卫”等称呼。没有场地标定与可靠数据时，不写精确距离、球速或越位结论。
-3. 每个连续镜头一个场景。回放换机位要重建标注，避免把同一粒进球重复计数。定位球按开球前站位、第一落点、第二点和射门拆解。
+1. 优先用用户提供的素材。只有场次或链接时，核准日期、赛事、球队和比分，寻找可用且允许处理的录像。不要绕过登录或播放限制。只有文字或打不开的视频时，请用户上传录像。
+2. 逐个镜头观察进球前的传控、无球牵制、防线移动、最后一脚与结果。定位球看开球前站位、第一落点、第二点和射门。反复出现的漏洞可按分钟串成章节，避免把一次进攻的多角度回放当作多次失误。
+3. 区分事实和战术判断。姓名、号码、分钟、射门统计及 xG 都需有依据。同一场比赛使用一致的数据来源、队伍顺序和统计口径。证据不足时改用角色称呼，省略未核实的数值。
 
-## 定位与剪辑
+## 取点和校准
 
-用 Python 3.10+、FFmpeg（含 ffprobe、libx264）和中文字体。在工作目录保存素材与产物。用 `S` 指向本文件旁边的 `scripts` 目录。依赖缺失时在隔离环境安装 `python3 -m pip install -r "$S/requirements.txt"`。
+用 Python 3.10+、FFmpeg（含 ffprobe、libx264）、中文字体。在独立工作目录保存原片和工程。将 `S` 指向此文件旁的 `scripts` 目录。必要时在隔离环境运行 `python3 -m pip install -r "$S/requirements.txt"`。按[工程格式](references/project.md)编写 `project.json`。
 
 ```sh
-python3 "$S/frames.py" clip.mp4 sheet.jpg --start 0 --end 4 --step 0.25 --grid
+python3 "$S/frames.py" clip.mp4 sheet.jpg --start 0 --end 4 --step .25 --grid
+python3 "$S/frames.py" clip.mp4 detail.jpg --at 2.4 --crop .2 .2 .7 .8 --size 1500 --grid
+python3 "$S/motion.py" clip.mp4 camera.json --start 0 --end 4 --reference 2.4
 ```
 
-- 打开联系表逐格读图，触球、快速移动和遮挡处缩小取样步长。按[工程格式](references/project.md)写 `project.json`。给人物脚底和球心设关键帧，坐标归一化到原画面。渲染器在相邻位置之间插值，球员身份和关键帧需要看画面判断。
-- 默认每次只突出一至三人。先正常速度给观众方向感，在关键出球前定格约 1–2 秒。用薄荷色虚线画无球跑动、金色实线画传球、橙色画射门。定格时让跑位先于传球出现。随后用半速看接球或起脚，放完进球结果。不要用假想路线冒充实际轨迹。
-- 每条中文字幕只讲一个可观察的动作和它带来的空间变化。保留底部独立字幕区。默认配合成音乐和触球、进球音效，关闭原声。需要旁白时另行制作并对齐整条音轨，说明音乐与现场音的来源。
+- 每个连续镜头独立处理。打开抽帧图，给脚下和球心设原片时间关键帧，急转或出脚处加密，遮挡时用空点。镜头运动时把生成文件接到该场景的 `camera`。核对首、中、末帧的草皮线交点，匹配弱或漂移时拆短镜头或手动修正。
+- 按[场地与剪辑参数](references/analysis.md)在参考帧标定至少四个分散的已知地面点。优先用额外已知点复核。挑能说明战术的距离，例如出球时两名中卫的间隙。证据不足就去掉米数。避免把空中球投影、整段折线路程或未经校准的像素距离当作地面直线距离。
 
-## 输出与复核
+## 剪辑与评分
+
+- 完整复盘先用短片头点出问题。每次突出一至三人，先正常速度交代球权，出球前定格约 1–2 秒，先画跑位再画传球，半速展示接球或起脚，放完进球结果。可在定格轻推镜头，复核裁切范围。风险路线用红色，备选路线用绿色并用字幕注明假设。
+- 每条字幕讲一个动作及其影响。需要配音时将简短口语旁白逐句录制或用获准的语音工具生成，绑定 `narration`，需要等语音说完的定格设 `fit: true`。默认关闭原声并配合成音乐和触球音效。没有语音文件时明确说明仅有字幕。
+- 完整复盘默认用片尾评分收束。选择证据充足的 1–6 人，每人附一个可追溯的动作和理由，注明样本范围和主观性。只有集锦时只评所选片段，观察不到的分项不要补分。可在 `summary` 写有来源的关键统计或战术结论。用户只要求原片标注时保留简洁版本。
+- 小红书等竖版成片用 `format: portrait`，宽 720 或 1080。查看画面与字幕安全区，避免平台控件遮挡。
+
+## 交付前
 
 ```sh
 python3 "$S/render.py" project.json --check
@@ -34,6 +42,6 @@ ffprobe -v error -show_streams -show_chapters analysis.mp4
 ffmpeg -v error -i analysis.mp4 -f null -
 ```
 
-找不到字体时在两条渲染命令中加 `--font /path/to/cjk.ttc`。输出使用新文件名。抽查定格前后、出脚、球入网和镜头切换，检查圈位、标注重叠、球的拖尾、字幕截断和音效同步。漂移时补关键帧，遮挡时隐藏，重渲染后再交付 MP4。注明推断与素材缺口，按需给出可编辑工程及来源。公开分享模板时排除用户录像、比赛转播、私有路径和凭据。
+缺字体时两条渲染命令都加 `--font /path/to/font.ttc`。使用新文件名。检查人名交叉、光圈遮挡、定格推近、标尺、拖尾、字幕、语音与片尾评分，必要时补点后重渲染。交付 MP4，注明推断和遗漏。不要把私有录像、工程路径或凭据放进公开仓库。
 
-离线演示可运行 `python3 "$S/demo.py" demo`，再渲染 `demo/project.json`。明确这是原创训练示范。
+测试用 `python3 "$S/demo.py" demo --analysis` 或 `--portrait`，再按上述方法渲染 `demo/project.json`。

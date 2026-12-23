@@ -127,7 +127,7 @@ def frame(field, t):
     return image.resize((W, H), Image.Resampling.BILINEAR)
 
 
-def project():
+def project(analysis=False, portrait=False):
     tracks = {}
     for name, number, label, show, offset in [
         ('eight', '8', '中场', [0, 1.6], [0, -.10]),
@@ -161,14 +161,49 @@ def project():
              'to': normalized((1164, 298)), 'bend': 0}],
         'events': [[.8, 'kick'], [4.64, 'kick'], [8.32, 'kick'], [9.12, 'goal']],
     }
-    return {'title': '右肋直塞 · 训练示范', 'width': W, 'fps': FPS,
+    data = {'title': '右肋直塞 · 训练示范', 'width': W, 'fps': FPS,
             'audio': 'auto', 'scenes': [scene]}
+    if analysis or portrait:
+        # Original drill, 26 px/m. Centre of goal line = (0,0).
+        scene['calibration'] = [
+            [*normalized((x, y)), (1164-x)/26, (y-360)/26]
+            for x, y in [(1164, 122), (1164, 598), (1021, 122), (1021, 598),
+                         (878, 360), (735, 360)]]
+        scene['zoom'] = {'center': [.635, .54], 'scale': 1.13}
+        tracks['keeper']['offset'] = [0, .105]
+        scene['zones'] = [
+            {'kind': 'option', 'start': 2.48, 'end': 4.48,
+             'points': [normalized(p) for p in [(776,385), (954,377), (945,485), (804,498)]]}]
+        scene['measurements'] = [
+            {'start': 2.48, 'end': 3.25, 'from': 'ten', 'to': 'seven', 'fraction': .62},
+            {'start': 3.4, 'end': 4.48, 'from': 'ball', 'to': normalized((879, 425)),
+             'style': 'label', 'fraction': .58, 'offset': -.048},
+            {'start': 7.08, 'end': 7.92, 'from': 'ball', 'to': normalized((1164, 298)),
+             'style': 'label', 'fraction': .51, 'offset': -.062}]
+        scene['captions'][1][1] = '前锋先斜插，甩开身后的盯防。\n前腰再把球送到他的跑动路线上。'
+        scene['captions'][3][1] = '门将向近门柱移动，前锋瞄准远角。'
+        data['intro'] = {'duration': 2, 'kicker': '训练示范   /   01',
+                         'title': '直塞之前', 'subtitle': '看前锋如何跑出接球空间'}
+        data['ratings'] = {'duration': 4, 'scope': '原创训练示范 · 仅评本次进攻',
+            'players': [
+                {'name': '7 号前锋', 'badge': 'MVP', 'position': 'forward',
+                 'components': dict(attack=9, passing=8, movement=10, defense=7, tactics=9, decisions=9),
+                 'reason': '提前斜插，推射远角得分'},
+                {'name': '10 号前腰', 'score': 8.5, 'reason': '把直塞送到前锋身前'},
+                {'name': '8 号中场', 'score': 7.5, 'reason': '向前传球，找到转身的前腰'}],
+            'summary': '跑位先于传球，接球时已摆脱盯防。'}
+    if portrait:
+        data.update(format='portrait', width=720)
+    return data
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output_dir', type=Path)
-    target = parser.parse_args().output_dir
+    parser.add_argument('--analysis', action='store_true', help='Show calibrated distances and ratings')
+    parser.add_argument('--portrait', action='store_true', help='9:16 with the analysis features')
+    args = parser.parse_args()
+    target = args.output_dir
     target.mkdir(parents=True, exist_ok=True)
     files = ['drill.mp4', 'project.json']
     if any(os.path.lexists(target / name) for name in files):
@@ -187,7 +222,8 @@ def main():
                 encoder.stdin.write(frame(field, i / FPS).tobytes())
         if encoder.returncode:
             raise SystemExit('ffmpeg could not encode the drill.')
-        (temp / files[1]).write_text(json.dumps(project(), ensure_ascii=False, indent=2)
+        (temp / files[1]).write_text(json.dumps(project(args.analysis, args.portrait),
+                                                ensure_ascii=False, indent=2)
                                     + '\n', encoding='utf-8')
         for name in files:
             with (temp / name).open('rb') as src, (target / name).open('xb') as dst:
