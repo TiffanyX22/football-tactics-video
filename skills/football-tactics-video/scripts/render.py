@@ -30,6 +30,13 @@ def source_at(line, at):
     return line[-1][1]
 
 
+def frame_index(seconds, rate):
+    """Select the nearest source frame, breaking half-frame ties forward."""
+    x = seconds * rate
+    # Interpolation can produce 14.499999999999998 for an exact 14.5.
+    return math.floor(x + 0.5 + 4 * math.ulp(x))
+
+
 def layout(scene, width, height):
     """Transform normalized positions into the fitted rectangle if aspect ratios vary."""
     w, h = scene["_info"][:2]
@@ -51,35 +58,40 @@ def layout(scene, width, height):
 def frames(scene, width, height, fps):
     """Decode only the selected section, retaining one frame during holds."""
     start = scene["timeline"][0][1]
-    rate = max(fps, min(120, math.ceil(scene["_info"][2])))
+    # Keep source indices independent of the output cadence, including 25 → 30.
+    rate = scene["_info"][2]
     end = scene["timeline"][-1][1]
-    # GIFs do not always support seeking. Decode from zero for that format.
-    skip = 0 if scene["_input"].suffix.lower() == ".gif" else max(0, start - .5)
+    # Seek on the source grid. GIFs do not always support seeking.
+    first = 0 if scene["_input"].suffix.lower() == ".gif" else max(0, math.floor((start - .5) * rate))
+    skip = first / rate
     adjusted, fit, image_size = layout(scene, width, height)
     final = source_at(scene["timeline"], (scene["_frames"] - 1) / fps)
-    needed = round((final - skip) * rate) + 1
+    needed = frame_index(final, rate) - first + 1
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
            "-ss", str(skip), "-i", str(scene["_input"]), "-t", str(end - skip + 2 / rate),
-           "-map", "0:v:0", "-frames:v", str(needed), "-an", "-vf", f"fps={rate}:round=near,{fit}",
+           "-map", "0:v:0", "-frames:v", str(needed), "-an", "-vf", f"fps={rate:.9f}:round=near,{fit}",
            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
     proc = sp.Popen(cmd, stdout=sp.PIPE)
-    index, last = -1, None
+    index, last = first - 1, None
     size = image_size[0] * image_size[1] * 3
     try:
         for i in range(scene["_frames"]):
             at = i / fps
-            source = source_at(scene["timeline"], at)
-            target = round((source - skip) * rate)
+            requested = source_at(scene["timeline"], at)
+            target = frame_index(requested, rate)
             while index < target:
                 raw = proc.stdout.read(size)
                 if not raw:
                     if proc.wait() or last is None or target > index + 1:
-                        raise ValueError(f"Decode ended early at {source:.3f}s in {scene['_input'].name}")
+                        raise ValueError(f"Decode ended early at {requested:.3f}s in {scene['_input'].name}")
                     break
                 require(len(raw) == size, "Incomplete decoded video frame")
                 last = raw
                 index += 1
             raw_image = Image.frombytes("RGB", image_size, last)
+            # Tracks follow the frame actually read, even on repeats or EOF.
+            # Timed overlays still use the continuous edit clock (at).
+            source = index / rate
             image, annotations = adjusted.frame(raw_image, at, source)
             yield image, annotations, at, source
     finally:
