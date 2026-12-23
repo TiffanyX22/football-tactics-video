@@ -33,11 +33,19 @@ def source_at(line, at):
 def layout(scene, width, height):
     """Transform normalized positions into the fitted rectangle if aspect ratios vary."""
     w, h = scene["_info"][:2]
+    if scene.get("_action_crop"):
+        # Decode the actual source field before cropping, avoiding resampling via
+        # a tiny landscape insert. Never upscale the full decoder buffer.
+        scale = min(1., 4096/max(w,h))
+        sw, sh = max(2, round(w*scale)), max(2, round(h*scale))
+        return (Field(scene, np.eye(3), width), f"scale={sw}:{sh}:flags=lanczos,setsar=1,format=rgb24",
+                (sw, sh))
     scale = min(width / w, height / h)
     sw, sh = min(width, max(2, round(w * scale))), min(height, max(2, round(h * scale)))
     x, y = (width - sw) // 2, (height - sh) // 2
     fit = np.array([[sw/width, 0, x/width], [0, sh/height, y/height], [0, 0, 1]])
-    return Field(scene, fit), f"scale={sw}:{sh}:flags=lanczos,setsar=1,format=rgb24,pad={width}:{height}:{x}:{y}:color=0x071522"
+    return (Field(scene, fit), f"scale={sw}:{sh}:flags=lanczos,setsar=1,format=rgb24,"
+            f"pad={width}:{height}:{x}:{y}:color=0x071522", (width, height))
 
 
 def frames(scene, width, height, fps):
@@ -47,7 +55,7 @@ def frames(scene, width, height, fps):
     end = scene["timeline"][-1][1]
     # GIFs do not always support seeking. Decode from zero for that format.
     skip = 0 if scene["_input"].suffix.lower() == ".gif" else max(0, start - .5)
-    adjusted, fit = layout(scene, width, height)
+    adjusted, fit, image_size = layout(scene, width, height)
     final = source_at(scene["timeline"], (scene["_frames"] - 1) / fps)
     needed = round((final - skip) * rate) + 1
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
@@ -56,7 +64,7 @@ def frames(scene, width, height, fps):
            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
     proc = sp.Popen(cmd, stdout=sp.PIPE)
     index, last = -1, None
-    size = width * height * 3
+    size = image_size[0] * image_size[1] * 3
     try:
         for i in range(scene["_frames"]):
             at = i / fps
@@ -71,7 +79,7 @@ def frames(scene, width, height, fps):
                 require(len(raw) == size, "Incomplete decoded video frame")
                 last = raw
                 index += 1
-            raw_image = Image.frombytes("RGB", (width, height), last)
+            raw_image = Image.frombytes("RGB", image_size, last)
             image, annotations = adjusted.frame(raw_image, at, source)
             yield image, annotations, at, source
     finally:
@@ -124,6 +132,8 @@ def sequence(data, font):
     width = data["width"]
     sw, sh = data["scenes"][0]["_info"][:2]
     height = max(2, 2 * round(width * sh / sw / 2))
+    if data.get("format") == "portrait":
+        height = min(height, 2*math.floor(width*16/9*.27))
     require(height <= 4320, "Output too tall. Reduce width or crop the first clip.")
     two = any(needs_two_lines(s, width, font) for s in data["scenes"])
     for s in data["scenes"]:

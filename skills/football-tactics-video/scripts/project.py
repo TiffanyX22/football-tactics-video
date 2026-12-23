@@ -3,6 +3,7 @@ import json
 import math
 import shutil
 import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -114,7 +115,10 @@ def validate_scene(scene, length, fps, where):
         require(numeric(a.get("bend", 0)) and -1 <= a.get("bend", 0) <= 1, f"{where}: invalid bend")
     if "calibration" in scene:
         from field import calibration
-        scene["_pitch"] = calibration(scene["calibration"])
+        try:
+            scene["_pitch"] = calibration(scene["calibration"])
+        except ValueError as error:
+            raise ValueError(f"{where}: {error}") from error
     for a in scene.get("measurements", []):
         require("calibration" in scene, f"{where}: measurements require calibration landmarks")
         require(isinstance(a, dict) and a.get("style", "ruler") in ("ruler", "label"),
@@ -156,6 +160,66 @@ def validate_scene(scene, length, fps, where):
     return round(end * fps)
 
 
+def setup_camera(scene, base_dir, length, where):
+    """Accept old pose lists and metadata-preserving motion.py output."""
+    from motion import validate_camera, reference_seconds, matrix_at
+    reference = scene.get("reference")
+    if "camera" in scene:
+        keys = scene["camera"]
+        if isinstance(keys, str):
+            keys = json.loads(file_at(base_dir, keys).read_text(encoding="utf-8-sig"))
+        if isinstance(keys, dict):
+            require("reference" in keys and numeric(keys["reference"]),
+                    f"{where}: camera file needs reference seconds")
+            require(reference is None or reference == keys["reference"],
+                    f"{where}: reference disagrees with camera metadata")
+            reference = keys["reference"]
+            keys = keys.get("camera")
+        validate_camera(keys, length)
+        scene["camera"] = keys
+        if reference is None:
+            reference = reference_seconds(keys)
+        elif numeric(reference):
+            pose = matrix_at(keys, reference)
+            require(all(abs(pose[i,j] - int(i == j)) < 1e-5 for i in range(3) for j in range(3)),
+                    f"{where}: camera must be the identity at the declared reference")
+    if reference is None:
+        return
+    require(numeric(reference) and 0 <= reference <= length, f"{where}: invalid reference seconds")
+    scene["_reference"] = reference
+    for (a, u), (b, v) in zip(scene["timeline"], scene["timeline"][1:]):
+        if u != v or abs(u-reference) <= .5 + 1e-9:
+            continue
+        if any(m["start"] < b and m["end"] > a for m in scene.get("measurements", [])):
+            print(f"Warning: {where}: measurements at freeze {u:.3f}s are "
+                  f"{abs(u-reference):.3f}s from reference {reference:.3f}s (> 0.5s). "
+                  "Check pitch landmarks or re-estimate and recalibrate at the freeze.",
+                  file=sys.stderr)
+
+
+def setup_crop(scene, data, where):
+    portrait = data.get("format") == "portrait"
+    scene["_portrait"] = portrait
+    spec = scene.get("action_crop", data.get("action_crop"))
+    if spec is None or spec is False:
+        return
+    require(portrait, f"{where}: action_crop requires portrait output")
+    if isinstance(spec, str):
+        spec = {"aspect": spec}
+    require(isinstance(spec, dict) and spec.get("aspect", "4:5") in ("4:5", "1:1"),
+            f"{where}: action_crop aspect must be 4:5 or 1:1")
+    require(set(spec) <= {"aspect", "center", "follow", "zoom"}, f"{where}: unknown action_crop option")
+    require("follow" not in spec or "center" not in spec, f"{where}: choose follow or center")
+    if "center" in spec:
+        coord(spec["center"], where + ".action_crop.center")
+    follow = spec.get("follow", "auto")
+    require(isinstance(follow, str) and (follow == "auto" or follow in scene.get("tracks", {})),
+            f"{where}: unknown action_crop follow ID")
+    require(numeric(spec.get("zoom", 1)) and 1 <= spec.get("zoom", 1) <= 3,
+            f"{where}: action_crop zoom must be between 1 and 3")
+    scene["_action_crop"] = dict(spec, aspect=spec.get("aspect", "4:5"))
+
+
 def load(path):
     for binary in ("ffmpeg", "ffprobe"):
         require(shutil.which(binary), f"Install {binary} and put it on PATH")
@@ -170,7 +234,6 @@ def load(path):
         require(width % 18 == 0 and width <= 2430, "Use an even 9:16 size, e.g. width 720 or 1080")
     from cards import validate_cards
     from narration import prepare
-    from motion import validate_camera
     validate_cards(data)
     scenes = data.get("scenes")
     require(isinstance(scenes, list) and scenes, "Add at least one scene")
@@ -185,11 +248,8 @@ def load(path):
         scene["_frames"] = validate_scene(scene, length, fps, f"Scene {idx}")
         scene["_input"] = clip
         scene["_info"] = (w, h, rate, length)
-        if "camera" in scene:
-            if isinstance(scene["camera"], str):
-                file = file_at(path.parent, scene["camera"])
-                scene["camera"] = json.loads(file.read_text(encoding="utf-8-sig"))
-            validate_camera(scene["camera"], length)
+        setup_crop(scene, data, f"Scene {idx}")
+        setup_camera(scene, path.parent, length, f"Scene {idx}")
         prepare(scene, path.parent, fps)
     audio = data.setdefault("audio", "auto")
     if audio not in ("auto", "silent"):

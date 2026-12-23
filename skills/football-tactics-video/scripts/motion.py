@@ -33,6 +33,13 @@ def matrix_at(camera, source):
     return np.asarray(left) * (1 - f) + np.asarray(right) * f
 
 
+def reference_seconds(camera):
+    """Infer a legacy reference. Repeated identity keys are ambiguous on static shots."""
+    if not camera:
+        return None
+    return next((t for t, matrix in camera if np.array_equal(matrix, np.eye(3))), camera[0][0])
+
+
 def validate_camera(camera, length):
     def number(x):
         return type(x) in (int, float) and math.isfinite(x)
@@ -53,9 +60,14 @@ def validate_camera(camera, length):
         m = np.asarray(mat, dtype=float)
         if 1 + min(0, m[2, 0]) + min(0, m[2, 1]) <= 1e-6:
             raise ValueError("camera projects the reference frame through infinity")
-        if (np.linalg.cond(m) > 1e8 or
-                (last is not None and np.linalg.cond(last + m) > 1e8)):
-            raise ValueError("camera matrix or transition is singular")
+        if np.linalg.cond(m) > 1e8 or np.linalg.det(m) <= 0:
+            raise ValueError("camera matrix is singular or flips the image")
+        if last is not None:
+            # Linear interpolation is singular somewhere in (0,1) exactly when
+            # the relative transform has a negative real eigenvalue.
+            eig = np.linalg.eigvals(np.linalg.solve(last, m))
+            if np.any((eig.real < 0) & (np.abs(eig.imag) < 1e-9)):
+                raise ValueError("camera matrix or transition is singular")
         last = m
 
 
@@ -101,12 +113,101 @@ def _shifts(a, b):
     return dx + 1j * dy, quality
 
 
+def _normalize(H):
+    """Keep the projective scale fixed for composition and key interpolation."""
+    if not np.isfinite(H).all() or abs(H[2, 2]) < 1e-9:
+        raise ValueError("Unstable camera. Split the shot or supply manual keys.")
+    return H / H[2, 2]
+
+
+def _reprojection(H, src, dst, size):
+    """Pixel error for each match under one or more normalized homographies."""
+    projected = src @ np.swapaxes(H, -1, -2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xy = projected[..., :2] / projected[..., 2:]
+        return np.linalg.norm((xy - dst) * size, axis=-1)
+
+
+def _plausible(hypotheses):
+    """Discard horizon crossings, flips and implausible inter-sample motion."""
+    corners = np.array([[0., 0., 1.], [1., 0., 1.], [0., 1., 1.], [1., 1., 1.]])
+    displacement = _reprojection(hypotheses, corners, corners[:, :2], 1)
+    return ((np.max(displacement, axis=1) < .25) &
+            (np.linalg.det(hypotheses) > .40) &
+            (np.abs(hypotheses[:, 2, :2]).max(axis=1) < .2))
+
+
+def _projective(p, d, size, fallback):
+    """Deterministic four-point RANSAC, then robust weighted eight-parameter fit."""
+    n = len(p)
+    if n < 8:
+        return fallback
+    src = np.column_stack((p.real / size[0], p.imag / size[1], np.ones(n)))
+    dst = src[:, :2] + np.column_stack((d.real, d.imag)) / size
+    # With H[2,2] fixed to 1, u*(g*x+h*y+1) = a*x+b*y+c, likewise for v.
+    A = np.zeros((n, 2, 8))
+    A[:, 0, :3] = A[:, 1, 3:6] = src
+    A[:, :, 6:] = -dst[:, :, None] * src[:, None, :2]
+    rng = np.random.default_rng(35)
+    samples = rng.random((320, n)).argpartition(3, axis=1)[:, :4]
+    equations = A[samples].reshape(-1, 8, 8)
+    # Collinear and nearly collinear tiles are common in regular grids.
+    good = np.abs(np.linalg.det(equations)) > 1e-6
+    if not np.any(good):
+        return fallback
+    try:
+        sol = np.linalg.solve(equations[good], dst[samples[good]].reshape(-1, 8, 1))
+    except np.linalg.LinAlgError:
+        return fallback
+    candidates = np.column_stack((sol[:, :, 0], np.ones(len(sol)))).reshape(-1, 3, 3)
+    candidates = candidates[_plausible(candidates)]
+    if not len(candidates):
+        return fallback
+    errors = _reprojection(candidates, src, dst, size)
+    threshold = 2.3
+    best = np.minimum(errors**2, threshold**2).sum(axis=1).argmin()
+    residual = errors[best]
+    for _ in range(3):
+        weights = np.maximum(0, 1 - (residual / threshold)**2)
+        if np.count_nonzero(weights) < max(8, .5*n):
+            return fallback
+        a = (A * weights[:, None, None]).reshape(-1, 8)
+        b = (dst * weights[:, None]).ravel()
+        params, _, _, sv = np.linalg.lstsq(a, b, rcond=None)
+        if sv[-1] < sv[0] * .001:
+            return fallback
+        H = np.append(params, 1).reshape(3, 3)
+        if not _plausible(H[None])[0]:
+            return fallback
+        residual = _reprojection(H, src, dst, size)
+
+    keep = residual < threshold
+    if keep.sum() < max(8, .5*n) or min(np.ptp(src[keep, :2], axis=0)) < .33:
+        return fallback
+    # A few bad shifts can induce strong perspective, especially near the
+    # edges. Demand subpixel inlier accuracy at our 640px working resolution.
+    if np.mean(residual[keep]**2) > .65**2:
+        return fallback
+    if fallback is not None:
+        # Do not integrate noisy perspective terms on pure pan/zoom shots.
+        base = _reprojection(fallback, src[keep], dst[keep], size)
+        loss = np.minimum(base, threshold)**2
+        if np.mean(residual[keep]**2) + .05 >= .72 * loss.mean():
+            return fallback
+    return H
+
+
 def _estimate(centers, shifts, peaks, w, h):
-    """Consensus fit of translation or small zoom/rotation. Complex values encode x+iy."""
+    """Prefer a full homography when sufficiently many field patches support it."""
     valid = (peaks > 6) & (np.abs(shifts) < .12 * max(w, h))
     p, d = centers[valid], shifts[valid]
     if len(d) < 3:
         return None
+    return _projective(p, d, (w, h), _similarity(p, d, w, h))
+
+
+def _similarity(p, d, w, h):
+    """Low-complexity fallback for sparse features, pure pans and gentle zooms."""
     # Score every translation, then spatially separated two-patch similarities.
     i, j = np.triu_indices(len(p), 1)
     apart = np.abs(p[i] - p[j]) > .3 * max(w, h)
@@ -124,7 +225,7 @@ def _estimate(centers, shifts, peaks, w, h):
         return None
     p, d = p[keep], d[keep]
     s = 0j
-    if best >= len(shifts[valid]) and len(p) >= 5:
+    if best >= len(keep) and len(p) >= 5:
         u = p - p.mean()
         s = np.vdot(u, d - d.mean()) / np.vdot(u, u)
     v = d - p * s
@@ -200,11 +301,13 @@ def estimate(clip, start=0., end=None, step=.1, reference=None):
     for t, frame in _samples(clip, w, h, fps, times):
         current = features(frame)
         if previous is not None:
-            delta = _estimate(centers, *_shifts(previous, current), w, h)
+            shifts, quality = _shifts(previous, current)
+            # The overlap of the two tapered windows is centred half a shift back.
+            delta = _estimate(centers - shifts/2, shifts, quality, w, h)
             if delta is None:
                 weak.append(t)
             else:
-                pose = delta @ pose
+                pose = _normalize(delta @ pose)
         previous = current
         poses.append([t, pose.tolist()])
     if len(times) < 2 or len(weak) == len(times) - 1:
@@ -217,7 +320,7 @@ def estimate(clip, start=0., end=None, step=.1, reference=None):
     base = np.linalg.inv(matrix_at(poses, reference))
     keys = sorted({start, reference, end} | {t for t in times if start < t < end})
     camera = [[t, np.eye(3).tolist() if t == reference else
-               (matrix_at(poses, t) @ base).round(9).tolist()] for t in keys]
+               _normalize(matrix_at(poses, t) @ base).round(9).tolist()] for t in keys]
     validate_camera(camera, duration)
     return camera
 
@@ -228,8 +331,10 @@ def main():
     ap.add_argument("output", type=Path, help="New .json camera file")
     ap.add_argument("--start", type=float, default=0., help="First source second")
     ap.add_argument("--end", type=float, help="Final source second")
-    ap.add_argument("--step", type=float, default=.1, help="Approximate seconds per sample")
+    ap.add_argument("--step", type=float, default=.1, help="Seconds per sample (recommended 0.1). Smaller steps can accumulate drift.")
     ap.add_argument("--reference", type=float, help="Reference source second (default: start)")
+    ap.add_argument("--with-reference", action="store_true",
+                    help="Save an object with reference seconds and camera keys")
     args = ap.parse_args()
     try:
         if args.output.suffix.lower() != ".json" or args.output.exists():
@@ -237,7 +342,11 @@ def main():
         camera = estimate(args.clip.resolve(), args.start, args.end, args.step, args.reference)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("x", encoding="utf-8") as f:
-            json.dump(camera, f, allow_nan=False)
+            output = camera
+            if args.with_reference:
+                ref = args.start if args.reference is None else args.reference
+                output = {"reference": ref, "camera": camera}
+            json.dump(output, f, allow_nan=False)
             f.write("\n")
         print(f"{len(camera)} camera keys → {args.output}")
     except (OSError, ValueError, subprocess.SubprocessError) as e:

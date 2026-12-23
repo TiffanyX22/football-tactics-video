@@ -69,7 +69,7 @@ class ReleaseTests(unittest.TestCase):
                      calibration=[[0,0,0,0],[0,1,0,20],[1,0,40,0],[1,1,40,20]],
                      measurements=[{"from":[.2,.5],"to":[.7,.5],"start":.2,"end":.4}],
                      zones=[dict(points=[[.4,.3],[.7,.5],[.6,.6]], start=.2, end=.4)])
-        edit = dict(width=540, fps=10, format="portrait", audio="silent",
+        edit = dict(width=540, fps=10, format="portrait", action_crop="1:1", audio="silent",
                     intro=dict(title="直塞", duration=.3),
                     ratings=dict(duration=.4, players=[dict(name="前锋",score=8,reason="提前启动")]),
                     scenes=[scene])

@@ -4,7 +4,7 @@ import os
 import sys
 import unittest
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = Path(os.getenv("SKILL_DIR", ROOT / "skills" / "football-tactics-video"))
@@ -43,6 +43,36 @@ class PortraitTests(unittest.TestCase):
         self.assertTrue(all(face.getlength(r) <= 626 for r in rows))
         rows, _ = _typeset("第一脚\n第二脚", font_file(), 626, 43)
         self.assertEqual(rows, ["第一脚", "第二脚"])
+
+    def test_action_crop_keeps_native_pixels_and_caption_margins(self):
+        for w in (720, 1080):
+            h = w*16//9
+            for height in (w, w*5//4):
+                with self.subTest(width=w, height=height):
+                    # Alternating scanlines expose any resizing of player labels.
+                    field = Image.new("RGB", (w, height), "#327352")
+                    ink = ImageDraw.Draw(field)
+                    for y in range(0, height, 2):
+                        ink.line((1, y, w-1, y), fill="#225A43")
+                    frame = Image.new("RGB", (w, height+footer_height(w, True)), "magenta")
+                    frame.paste(field)
+                    scene = {"_action_crop": True, "_two_lines": True}
+                    plain = portrait(frame, scene, 0, .2, "", h, font_file())
+                    top = next(y for y in range(h) if plain.getpixel((0, y)) == (50, 115, 82))
+                    bottom = top + height
+                    self.assertEqual(plain.crop((0, top, w, bottom)).tobytes(), field.tobytes())
+                    self.assertNotIn(bytes((255, 0, 255))*32, plain.tobytes())
+                    scene.update(title="直塞破门", minute="78′",
+                                 captions=[[0, "后卫还在回头。\n前锋已经启动。\n传球正好送到脚下。"]])
+                    marked = portrait(frame, scene, 0, .2, "训练示范", h, font_file())
+                    changed = ImageChops.difference(plain, marked)
+                    self.assertIsNone(changed.crop((0, top, w, bottom)).getbbox())
+                    header = changed.crop((0, 0, w, top)).getbbox()
+                    captions = changed.crop((0, bottom, w, h)).getbbox()
+                    self.assertGreater(header[1], w*.01)
+                    self.assertLess(header[3], top-w*.01)
+                    self.assertGreater(captions[1], w*.02)
+                    self.assertLess(captions[3], h-bottom-w*.075)
 
 
 if __name__ == "__main__":

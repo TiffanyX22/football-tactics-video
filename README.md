@@ -10,10 +10,10 @@
 
 ## 新版亮点
 
-- **随镜头移动**。先匹配草皮纹理与球场线，再把箭头、脚下光圈和战术区域投到每一帧。球员急转、遮挡、切镜仍需手工核对。
-- **用米数讲清楚空间**。利用至少四个已知地面点做透视校准，显示两名球员的间距或落点距离。无法可靠标定时省略米数。
+- **随镜头移动**。匹配草皮纹理与球场线，用完整的 3×3 单应矩阵补偿透视变化。纹理不足时回退到简单变换。球员急转、遮挡、切镜仍需手工核对。
+- **用米数讲清楚空间**。至少四个已知地面点可标定球员间距或落点距离。拟合误差超限时列出偏差最大的点。显示距离的定格距参考帧超过 0.5 秒会提醒复核。
 - **把结论放回画面**。场景支持危险区域、备选线路和定格推近。逐句语音可延长定格，片尾支持带理由的片段评分与分位置加权。
-- **竖版 9:16**。完整保留横向战术视野，重排标题与字幕，适合手机观看。横版支持双行字幕。
+- **竖版 9:16**。保留横向全景，或选 4:5 和 1:1 动作窗口跟随球与关键球员。1080 宽时，姓名和距离字号至少 32 px。
 - **画面修复**。聚光避开手动框选的比分牌，姓名标签在交叉时平滑避让，光圈根据草皮颜色避开脚部。绿色球衣、白色场线或非绿草地仍需目检。
 
 ## 交给智能体
@@ -43,11 +43,25 @@ python "$S/render.py" work/demo/project.json work/analysis.mp4
 
 打开 `work/analysis.mp4`。演示工程 `work/demo/project.json` 包含片头、定格标尺、跑位、直塞、射门和片尾评分。找不到中文字体时，给两条渲染命令都追加 `--font /path/to/font.ttc`。再次运行前请另选输出名，脚本会保留已有文件。
 
-如需竖屏版本，使用独立目录。
+### 竖屏跟拍
+
+<img src="docs/action.webp" width="270" alt="4:5 动作窗口跟随中场出球、前锋插上和射门，底部保留解说字幕">
+
+将动作画面放大到 1080×1350，嵌入 1080×1920 成片。把下面的 `--action-crop 4:5` 换成 `--portrait` 可生成全景竖版。已有工程可设置 `"format":"portrait", "width":1080, "action_crop":"4:5"`。
 
 ```bash
-python "$S/demo.py" work/mobile --portrait
+python "$S/demo.py" work/mobile --action-crop 4:5
 python "$S/render.py" work/mobile/project.json work/mobile.mp4
+```
+
+### 用 Mac 逐句配音（可选）
+
+确认系统已安装 Tingting 中文声音。示范工程预设两句定格讲解，[旁白脚本](skills/football-tactics-video/scripts/say.py) 为每句生成一个 AIFF，另存有声工程。未写 `say` 的场景默认逐条朗读非空字幕。先用 `--dry-run` 检查讲稿，无需 Mac。
+
+```bash
+python "$S/say.py" work/mobile/project.json work/mobile/voiced.json --dry-run
+python "$S/say.py" work/mobile/project.json work/mobile/voiced.json --voice Tingting
+python "$S/render.py" work/mobile/voiced.json work/mobile-voiced.mp4
 ```
 
 Mac 也会检查系统字体资源目录、补充字体与用户字体。缺字体时可以下载 [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)，再设置 `CJK_FONT`。移动硬盘不支持硬链接时，导出自动回退到防覆盖复制。
@@ -62,7 +76,7 @@ Mac 也会检查系统字体资源目录、补充字体与用户字体。缺字�
 ```bash
 python "$S/frames.py" work/clip.mp4 work/sheet.jpg --start 0 --end 4 --step 0.25 --grid
 python "$S/frames.py" work/clip.mp4 work/detail.jpg --at 2.4 --crop .3 .25 .6 .7 --size 1600 --grid
-python "$S/motion.py" work/clip.mp4 work/camera.json --start 0 --end 4 --reference 2.4
+python "$S/motion.py" work/clip.mp4 work/camera.json --start 0 --end 4 --step 0.1 --reference 2.4 --with-reference
 python "$S/render.py" work/project.json --check
 python "$S/render.py" work/project.json work/match.mp4
 ```
@@ -89,3 +103,9 @@ python -m unittest discover -s tests -v
 测试使用临时生成的素材，覆盖定格、混合比例、MP4 与 GIF 混剪、字幕和图层、章节、音频以及错误输入。如需指定字体，可设置环境变量 `CJK_FONT`。
 
 自己的录像、工程和成片请留在 `work/` 下。公开分享前确认拥有相应素材的使用权限。
+
+## 许可证
+
+代码以 MIT 许可证发布。许可证不包含任何比赛录像、转播画面或球队标识，使用者需自行取得相应素材的授权。
+
+[查看 MIT 许可证全文](LICENSE)

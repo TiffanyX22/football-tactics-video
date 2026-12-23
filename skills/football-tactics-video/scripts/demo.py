@@ -127,7 +127,8 @@ def frame(field, t):
     return image.resize((W, H), Image.Resampling.BILINEAR)
 
 
-def project(analysis=False, portrait=False):
+def project(analysis=False, portrait=False, action_crop=None):
+    portrait = portrait or bool(action_crop)
     tracks = {}
     for name, number, label, show, offset in [
         ('eight', '8', '中场', [0, 1.6], [0, -.10]),
@@ -182,6 +183,9 @@ def project(analysis=False, portrait=False):
              'style': 'label', 'fraction': .51, 'offset': -.062}]
         scene['captions'][1][1] = '前锋先斜插，甩开身后的盯防。\n前腰再把球送到他的跑动路线上。'
         scene['captions'][3][1] = '门将向近门柱移动，前锋瞄准远角。'
+        scene['say'] = [
+            {'at': 2.48, 'text': '看前锋，跑在传球之前。', 'fit': True},
+            {'at': 6.56, 'text': '门将封住近角，远角有机会。', 'fit': True}]
         data['intro'] = {'duration': 2, 'kicker': '训练示范   /   01',
                          'title': '直塞之前', 'subtitle': '看前锋如何跑出接球空间'}
         data['ratings'] = {'duration': 4, 'scope': '原创训练示范 · 仅评本次进攻',
@@ -194,6 +198,9 @@ def project(analysis=False, portrait=False):
             'summary': '跑位先于传球，接球时已摆脱盯防。'}
     if portrait:
         data.update(format='portrait', width=720)
+    if action_crop:
+        scene["zoom"].pop("center", None)  # Each hold follows its own passing or shooting lane.
+        data.update(width=1080, action_crop={'aspect': action_crop, 'follow': 'auto'})
     return data
 
 
@@ -202,6 +209,8 @@ def main():
     parser.add_argument('output_dir', type=Path)
     parser.add_argument('--analysis', action='store_true', help='Show calibrated distances and ratings')
     parser.add_argument('--portrait', action='store_true', help='9:16 with the analysis features')
+    parser.add_argument('--action-crop', choices=['4:5', '1:1'],
+                        help='1080x1920 portrait with a moving action window')
     args = parser.parse_args()
     target = args.output_dir
     target.mkdir(parents=True, exist_ok=True)
@@ -222,7 +231,7 @@ def main():
                 encoder.stdin.write(frame(field, i / FPS).tobytes())
         if encoder.returncode:
             raise SystemExit('ffmpeg could not encode the drill.')
-        (temp / files[1]).write_text(json.dumps(project(args.analysis, args.portrait),
+        (temp / files[1]).write_text(json.dumps(project(args.analysis, args.portrait, args.action_crop),
                                                 ensure_ascii=False, indent=2)
                                     + '\n', encoding='utf-8')
         for name in files:

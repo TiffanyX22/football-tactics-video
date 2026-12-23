@@ -26,3 +26,23 @@ jobs:
           python -m pip install -r skills/football-tactics-video/scripts/requirements.txt
       - name: Run offline regression suite
         run: python -m unittest discover -s tests -v
+
+  macos-voice:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      RUN_MACOS_SAY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Install audio tools
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          python -m pip install -r skills/football-tactics-video/scripts/requirements.txt
+      - name: Test per-line narration and installed Tingting voice
+        run: python -m unittest discover -s tests -p 'test_say.py' -v

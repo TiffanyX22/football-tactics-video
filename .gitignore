@@ -10,11 +10,14 @@ demo/
 *.wav
 *.mp3
 *.m4a
+*.aiff
+*-voice/
 *.jpg
 *.jpeg
 *.png
 *.webp
 !docs/preview.webp
+!docs/action.webp
 project.json
 
 # Local Python environment

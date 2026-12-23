@@ -14,24 +14,32 @@ def calibration(points):
     if not isinstance(points, list) or not 4 <= len(points) <= 100:
         raise ValueError("calibration needs at least four corresponding landmarks")
     rows = []
-    for p in points:
+    for index, p in enumerate(points, 1):
         if not (isinstance(p, list) and len(p) == 4 and
                 all(type(v) in (float, int) and math.isfinite(v) for v in p)):
-            raise ValueError("Each landmark must be [x,y,X_metres,Y_metres]")
+            raise ValueError(f"Landmark #{index} must be [x,y,X_metres,Y_metres]")
         x, y, u, v = p
         if not (0 <= x <= 1 and 0 <= y <= 1):
-            raise ValueError("Landmarks must be normalized to the reference image")
+            raise ValueError(f"Landmark #{index} ({x:g}, {y:g}) must be normalized to the reference image")
         rows.extend(([x,y,1,0,0,0,-u*x,-u*y,-u], [0,0,0,x,y,1,-v*x,-v*y,-v]))
     _, sv, vt = np.linalg.svd(rows, full_matrices=len(points) == 4)
     H = vt[-1].reshape(3, 3)
     if sv[7] < 1e-8*sv[0] or np.linalg.cond(H) > 1e8:
         raise ValueError("Degenerate pitch calibration. Spread landmarks across both axes.")
     horizon = [H[2] @ [x,y,1] for x,y,_,_ in points]
-    if min(horizon) <= 0 <= max(horizon):
-        raise ValueError("Inconsistent landmark order or orientation")
-    errors = [math.dist(apply_matrix(H, p[:2]), p[2:]) for p in points]
-    if max(errors) > .75:
-        raise ValueError(f"Landmark fit misses by {max(errors):.2f} m. Check reference frame.")
+    if min(map(abs, horizon)) < 1e-9:
+        i = int(np.argmin(np.abs(horizon)))
+        raise ValueError(f"Landmark #{i+1} at {points[i][:2]} projects to infinity. Check coordinates.")
+    projected = [apply_matrix(H, p[:2]) for p in points]
+    errors = [math.dist(xy, p[2:]) for xy, p in zip(projected, points)]
+    if max(errors) > .75 or min(horizon) <= 0 <= max(horizon):
+        i = int(np.argmax(errors))
+        x, y, u, v = points[i]
+        a, b = projected[i]
+        reason = "Inconsistent orientation" if min(horizon) <= 0 <= max(horizon) else "Poor calibration"
+        raise ValueError(f"{reason}. Largest residual at landmark #{i+1} "
+                         f"(calibration[{i}], image [{x:g}, {y:g}]): {errors[i]:.2f} m. "
+                         f"Expected [{u:g}, {v:g}] m, projected [{a:.2f}, {b:.2f}] m.")
     return H / np.sign(horizon[0])
 
 
@@ -43,7 +51,7 @@ def metres(H, a, b):
     return distance if 0 < distance <= 150 else None
 
 
-def _ruler(image, a, b, length, font_path, spec):
+def _ruler(image, a, b, length, font_path, spec, portrait=False):
     w, h = image.size
     scale = w / 1280
     draw = ImageDraw.Draw(image, "RGBA")
@@ -61,8 +69,12 @@ def _ruler(image, a, b, length, font_path, spec):
         for t in (0, 1):
             draw.line([along(t, -10*scale), along(t, 10*scale)], GOLD, max(1, round(3*scale)))
     label = f"约 {length:.0f} m" if length >= 1 else "< 1 m"
-    font = _font(font_path, round(25*scale))
-    rw, rh = font.getlength(label)/2+14*scale, 20*scale
+    if portrait:
+        font = _font(font_path, round(36*w/1080))
+        rw, rh = font.getlength(label)/2+18*w/1080, 28*w/1080
+    else:
+        font = _font(font_path, round(25*scale))
+        rw, rh = font.getlength(label)/2+14*scale, 20*scale
     cx, cy = along(spec.get("fraction", .5), spec.get("offset", 0)*h)
     cx, cy = np.clip(cx, rw+3, w-rw-3), np.clip(cy, rh+3, h-rh-3)
     draw.rounded_rectangle((cx-rw, cy-rh, cx+rw, cy+rh), rh, fill=GOLD,
@@ -74,7 +86,7 @@ def _ruler(image, a, b, length, font_path, spec):
 class Field:
     """Interpolate player positions in a stabilized view, then project into each frame."""
 
-    def __init__(self, scene, fit):
+    def __init__(self, scene, fit, output_width=None):
         self.scene = scene
         self.fit = fit
         self.camera = scene.get("camera")
@@ -89,6 +101,10 @@ class Field:
             self.keys[name] = stabilized
         self.output = dict(scene, tracks={}, _label_state={})
         self.output["_decorate"] = self.decorate
+        self.crop = None
+        if scene.get("_action_crop"):
+            from framing import ActionCrop
+            self.crop = ActionCrop(scene, self.keys, output_width)
 
     def push_in(self, image, at, camera):
         zoom = self.scene.get("zoom")
@@ -109,7 +125,10 @@ class Field:
 
     def frame(self, image, at, source):
         camera = matrix_at(self.camera, source)
-        image, screen = self.push_in(image, at, camera)
+        if self.crop:
+            image, screen = self.crop.apply(image, at, camera)
+        else:
+            image, screen = self.push_in(image, at, camera)
         self.view = screen @ camera
         target = self.output
         if self.scene.get("scoreboard"):
@@ -174,7 +193,8 @@ class Field:
             xy = [apply_matrix(self.view, p) for p in coords]
             if length is not None and all(0 <= v <= 1 for p in xy for v in p):
                 a, b = [np.asarray(p)*image.size for p in xy]
-                bounds = _ruler(image, a, b, length, font_path, spec)
+                bounds = _ruler(image, a, b, length, font_path, spec,
+                                portrait=self.scene.get("_portrait", False))
                 if bounds:
                     reserved.append(bounds)
         return reserved

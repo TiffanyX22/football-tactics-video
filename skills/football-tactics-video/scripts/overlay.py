@@ -52,13 +52,13 @@ def _font(path, size):
     return ImageFont.truetype(path, max(1, size), index=_face(path))
 
 
-def _measure(text, path, size, limit):
+def _measure(text, path, size, limit, floor_size=1):
     """Fit single-line labels and cap pathological inputs before calling FreeType."""
     text = " ".join(str(text).split())[:240]
     size = max(1, round(size))
     face = _font(path, size)
     if face.getlength(text) > limit:
-        minimum = max(1, round(size * 0.6))
+        minimum = max(1, round(size * 0.6), floor_size)
         face = _font(path, max(minimum, int(size * limit / face.getlength(text))))
         if face.getlength(text) > limit:
             while text and face.getlength(text + "…") > limit:
@@ -274,7 +274,7 @@ def _label_center(x, y, width, height, track, occupied, frame_size, previous, at
     return fit(sx, sy), (at, i, sx, sy)
 
 
-def _labels(image, players, font_path, state, at, scoreboard=None, reserved=()):
+def _labels(image, players, font_path, state, at, scoreboard=None, reserved=(), portrait=False):
     w, h = image.size
     u = w / 1280
     draw = ImageDraw.Draw(image, "RGBA")
@@ -287,10 +287,20 @@ def _labels(image, players, font_path, state, at, scoreboard=None, reserved=()):
         label, number = track.get("label", ""), str(track.get("number", ""))
         if not (label or number):
             continue
-        label, face, tw = _measure(label, font_path, 25*u, w*0.28)
-        number, digits, nw = _measure(number, font_path, 22*u, w*0.065)
-        badge = max(29*u, nw + 7*u) if number else 0
-        width, height = tw + badge + (21 if label else 8)*u, 39*u
+        # In a vertical composition truncate long names before shrinking below
+        # the reading floor. Text is rasterized after all crop and zoom transforms.
+        mobile = w/1080
+        if portrait:
+            minimum = ceil(32*mobile)
+            label, face, tw = _measure(label, font_path, 36*mobile, w*.36, minimum)
+            number, digits, nw = _measure(number, font_path, 32*mobile, w*.085, minimum)
+            badge = max(42*mobile, nw + 10*mobile) if number else 0
+            width, height = tw + badge + (26 if label else 8)*mobile, 54*mobile
+        else:
+            label, face, tw = _measure(label, font_path, 25*u, w*0.28)
+            number, digits, nw = _measure(number, font_path, 22*u, w*0.065)
+            badge = max(29*u, nw + 7*u) if number else 0
+            width, height = tw + badge + (21 if label else 8)*u, 39*u
         name = track["_name"]
         (cx, cy), state[name] = _label_center(x, y, width, height, track, occupied,
                                                image.size, state.get(name), at)
@@ -450,5 +460,6 @@ def draw_frame(image, scene, at, source, progress, font_path):
         _marker(image, pos, color, pulse=focus * (.8 + .2*sin(at*5)), turf=raw)
     for _, pos in balls:
         _marker(image, pos, GOLD, ball=True)
-    _labels(image, players, font_path, scene.setdefault("_label_state", {}), at, scoreboard, reserved)
+    _labels(image, players, font_path, scene.setdefault("_label_state", {}), at, scoreboard,
+            reserved, scene.get("_portrait", False))
     return _footer(image, scene, at, progress, font_path)
