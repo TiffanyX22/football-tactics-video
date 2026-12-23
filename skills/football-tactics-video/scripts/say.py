@@ -49,10 +49,13 @@ def plan(source, output):
     require(isinstance(data, dict) and isinstance(data.get("scenes"), list), "Expected scenes")
     folder = output.with_name(output.stem + "-voice")
     jobs = []
+    # Resolve both directory aliases before computing relative media paths
+    # (notably /var and /private/var on macOS). Keep output itself untouched.
+    source_dir, output_dir = source.parent.resolve(), output.parent.resolve()
 
     def rebase(path):
         require(isinstance(path, str) and path, "Expected a local file path")
-        return Path(os.path.relpath(source.parent / path, output.parent)).as_posix()
+        return Path(os.path.relpath(source_dir / path, output_dir)).as_posix()
 
     if data.get("audio", "auto") not in ("auto", "silent"):
         data["audio"] = rebase(data["audio"])

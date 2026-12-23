@@ -85,6 +85,20 @@ subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=d=0.4',args[5]],ch
         with self.assertRaisesRegex(ValueError, "existing narration"):
             say.plan(self.src, self.out)
 
+    @unittest.skipIf(os.name == "nt", "Directory symlinks may require elevated privileges")
+    def test_project_and_output_use_different_paths_to_same_directory(self):
+        # Mirror /var -> /private/var on a macOS runner. The CLI resolves the
+        # input project, while the new output may still use the symlink.
+        real = self.base / "private" / "var"
+        real.mkdir(parents=True)
+        alias = self.base / "var"
+        alias.symlink_to(real, target_is_directory=True)
+        self.src = real / "project.json"
+        self.save(video=False)
+        output = alias / "mix" / "voiced.json"
+        data, _, _ = say.plan(self.src.resolve(), output)
+        self.assertEqual(data["scenes"][0]["clip"], "../play.mp4")
+
     def test_failure_does_not_leave_project_or_partial_clips(self):
         self.save(video=False)
         with patch.object(say, "SAY", sys.executable), patch("say.subprocess.run") as run:
