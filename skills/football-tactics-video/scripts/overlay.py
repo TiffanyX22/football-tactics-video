@@ -145,11 +145,11 @@ def _layer(image, box, paint, turf=None):
     image.paste(tile, (x0, y0), alpha)
 
 
-def _arrow(image, start, end, spec, at):
+def _arrow(image, start, end, spec, at, crop_scale=1.0):
     """Animate a curved path by arc length. Positive bend bows rightward passes down."""
     dx, dy = np.subtract(end, start)
     length = hypot(dx, dy)
-    unit = image.width / 1280
+    unit = image.width / 1280 * crop_scale
     if length < max(4, unit * 10):
         return
     t = np.linspace(0, 1, 81)[:, None]
@@ -184,7 +184,7 @@ def _arrow(image, start, end, spec, at):
     width = max(2, round(unit * 8))
 
     def paint(draw, xy):
-        for color, weight in ((INK + f"{round(155*alpha):02x}", width + 4),
+        for color, weight in ((INK + f"{round(155*alpha):02x}", width + round(4*crop_scale)),
                               (ARROWS[kind] + f"{round(255*alpha):02x}", width)):
             for line in lines:
                 draw.line([xy(*p) for p in line], fill=color, width=weight, joint="curve")
@@ -195,16 +195,16 @@ def _arrow(image, start, end, spec, at):
     _layer(image, (*path.min(axis=0) - head, *path.max(axis=0) + head), paint)
 
 
-def _marker(image, pos, color, ball=False, pulse=0.0, turf=None):
+def _marker(image, pos, color, ball=False, pulse=0.0, turf=None, crop_scale=1.0):
     x, y = pos
-    unit = image.width / 1280
+    unit = image.width / 1280 * crop_scale
     rx = max(4, unit * (13 if ball else 27 + 3 * pulse))
     ry = rx if ball else rx * 0.31
     thickness = max(2, round(5 * unit))
 
     def paint(draw, xy):
         rect = (*xy(x - rx, y - ry), *xy(x + rx, y + ry))
-        draw.ellipse(rect, outline=INK + "B0", width=thickness + 3)
+        draw.ellipse(rect, outline=INK + "B0", width=thickness + round(3*crop_scale))
         draw.ellipse(rect, outline=color, width=thickness)
         draw.arc(rect, 8, 172, fill=WHITE, width=max(1, thickness // 2))
         if not ball and pulse > 0:
@@ -214,8 +214,9 @@ def _marker(image, pos, color, ball=False, pulse=0.0, turf=None):
     _layer(image, (x - 1.3*rx, y - 1.7*ry, x + 1.3*rx, y + 1.7*ry), paint, turf)
 
 
-def _trail(image, track, source):
+def _trail(image, track, source, crop_scale=1.0):
     points = track["points"]
+    unit = image.width / 1280 * crop_scale
     # Stop precisely at an occlusion even when it falls between sample times.
     i = bisect_left(points, source, key=lambda p: p[0])
     times = np.linspace(source, source - 0.30, 12)
@@ -233,7 +234,7 @@ def _trail(image, track, source):
         if previous is not None:
             a = 1 - index / len(times)
             draw.line([previous, p], fill=(255, 219, 96, round(220*a)),
-                      width=max(1, round(4 * a * image.width / 1280)))
+                      width=max(1, round(4 * a * unit)))
         previous = p
 
 
@@ -446,20 +447,24 @@ def draw_frame(image, scene, at, source, progress, font_path):
                  if a <= at < b), default=0)
     scoreboard = scene.get("scoreboard")
     _spotlights(image, players, focus, scoreboard)
+    # Stroke sizes follow the crop. Coordinates are already projected, and
+    # typography, scoreboards and measurement labels stay in output pixels.
+    crop_scale = scene.get("_crop_scale", 1.0)
     for track, pos in balls:
-        _trail(image, track, source)
+        _trail(image, track, source, crop_scale=crop_scale)
     for spec in scene.get("arrows", []):
         if spec["start"] <= at < spec["end"]:
             start, end = resolve(spec["from"]), resolve(spec["to"])
             if start and end:
-                _arrow(image, start, end, spec, at)
+                _arrow(image, start, end, spec, at, crop_scale=crop_scale)
     reserved = []
     if scene.get("_decorate"):
         reserved = scene["_decorate"](image, positions, at, source, font_path) or []
     for _, pos, color in players:
-        _marker(image, pos, color, pulse=focus * (.8 + .2*sin(at*5)), turf=raw)
+        _marker(image, pos, color, pulse=focus * (.8 + .2*sin(at*5)), turf=raw,
+                crop_scale=crop_scale)
     for _, pos in balls:
-        _marker(image, pos, GOLD, ball=True)
+        _marker(image, pos, GOLD, ball=True, crop_scale=crop_scale)
     _labels(image, players, font_path, scene.setdefault("_label_state", {}), at, scoreboard,
             reserved, scene.get("_portrait", False))
     return _footer(image, scene, at, progress, font_path)

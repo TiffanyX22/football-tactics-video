@@ -47,7 +47,7 @@ python "$S/render.py" work/demo/project.json work/analysis.mp4
 
 <img src="docs/action.webp" width="270" alt="4:5 动作窗口跟随中场出球、前锋插上和射门，底部保留解说字幕">
 
-将动作画面放大到 1080×1350，嵌入 1080×1920 成片。把下面的 `--action-crop 4:5` 换成 `--portrait` 可生成全景竖版。已有工程可设置 `"format":"portrait", "width":1080, "action_crop":"4:5"`。
+将动作画面放大到 1080×1350，嵌入 1080×1920 成片。脚下光圈、球圈、拖尾和箭头线宽会跟随裁切和定格推近同步放大。把下面的 `--action-crop 4:5` 换成 `--portrait` 可生成全景竖版。已有工程可设置 `"format":"portrait", "width":1080, "action_crop":"4:5"`。
 
 ```bash
 python "$S/demo.py" work/mobile --action-crop 4:5

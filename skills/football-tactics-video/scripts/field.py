@@ -131,6 +131,10 @@ class Field:
             image, screen = self.push_in(image, at, camera)
         self.view = screen @ camera
         target = self.output
+        if self.crop:
+            # Reciprocal of the visible source width, including both crop zoom
+            # and the current freeze push-in. Camera registration only moves points.
+            target["_crop_scale"] = float(screen[0, 0])
         if self.scene.get("scoreboard"):
             box = self.scene["scoreboard"]
             p = apply_matrix(screen, box[:2])+apply_matrix(screen, box[2:])
